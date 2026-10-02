@@ -1,0 +1,20 @@
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: authorizer-external
+  namespace: istio-system
+spec:
+  hosts:
+    - authorizer.example.local
+  location: MESH_EXTERNAL
+  resolution: STATIC
+
+  ports:
+    - number: 80
+      name: http
+      protocol: HTTP
+
+  endpoints:
+    - address: 172.17.0.4
+      ports:
+        http: 32558

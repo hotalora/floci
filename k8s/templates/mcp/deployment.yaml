@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+  namespace: mcp
+spec:
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app: mcp
+
+  template:
+    metadata:
+      labels:
+        app: mcp
+      annotations:
+        sidecar.istio.io/inject: "true"
+
+    spec:
+      containers:
+        - name: mcp
+          image: 000000000000.dkr.ecr.us-east-1.localhost:5100/mcp-server:v1
+          imagePullPolicy: Always
+
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

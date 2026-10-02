@@ -1,0 +1,22 @@
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mcp-jwt-auth
+  namespace: istio-system
+spec:
+  selector:
+    matchLabels:
+      istio: ingressgateway
+
+  action: ALLOW
+
+  rules:
+    - from:
+        - source:
+            requestPrincipals:
+              - "http://localhost:4566/us-east-1_01f05213d/*"
+
+      when:
+        - key: request.auth.claims[scope]
+          values:
+            - "mcp-api/invoke"
