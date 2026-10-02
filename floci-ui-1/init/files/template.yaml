@@ -1,0 +1,406 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  Two EKS clusters in the same VPC for MCP + Authorization Istio PoC.
+
+Parameters:
+
+  KubernetesVersion:
+    Type: String
+    Default: '1.31'
+
+  VpcCidr:
+    Type: String
+    Default: 10.100.0.0/16
+
+  NodeInstanceType:
+    Type: String
+    Default: t3.medium
+
+Resources:
+
+  # ============================================================
+  # VPC
+  # ============================================================
+
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: eks-multicluster-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      CidrBlock: 10.100.0.0/20
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: eks-public-a
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ''
+      CidrBlock: 10.100.16.0/20
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: eks-public-b
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      CidrBlock: 10.100.32.0/20
+      Tags:
+        - Key: Name
+          Value: eks-private-a
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ''
+      CidrBlock: 10.100.48.0/20
+      Tags:
+        - Key: Name
+          Value: eks-private-b
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetA
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetB
+
+  # ============================================================
+  # NAT
+  # ============================================================
+
+  NatEip:
+    Type: AWS::EC2::EIP
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEip.AllocationId
+      SubnetId: !Ref PublicSubnetA
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnetA
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnetB
+
+  # ============================================================
+  # EKS Cluster IAM Roles
+  # ============================================================
+
+  EksClusterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-eks-cluster-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - eks.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEKSClusterPolicy
+
+  # ============================================================
+  # EKS Node IAM Role
+  # ============================================================
+
+  EksNodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-eks-node-role
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+
+  # ============================================================
+  # Security Group
+  # ============================================================
+
+  EksClusterSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: EKS shared security group
+      VpcId: !Ref VPC
+
+      SecurityGroupIngress:
+        - IpProtocol: -1
+          SourceSecurityGroupId: !Ref EksClusterSecurityGroup
+
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+      Tags:
+        - Key: Name
+          Value: eks-shared-sg
+
+  # ============================================================
+  # MCP EKS Cluster
+  # ============================================================
+
+  McpCluster:
+    Type: AWS::EKS::Cluster
+    Properties:
+      Name: mcp-cluster
+      Version: !Ref KubernetesVersion
+
+      RoleArn: !GetAtt EksClusterRole.Arn
+
+      ResourcesVpcConfig:
+        SubnetIds:
+          - !Ref PrivateSubnetA
+          - !Ref PrivateSubnetB
+        SecurityGroupIds:
+          - !Ref EksClusterSecurityGroup
+
+      AccessConfig:
+        AuthenticationMode: API_AND_CONFIG_MAP
+        BootstrapClusterCreatorAdminPermissions: true
+
+      Tags:
+        - Key: Purpose
+          Value: MCP
+
+  # ============================================================
+  # MCP Node Group
+  # ============================================================
+
+  McpNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    DependsOn:
+      - McpCluster
+    Properties:
+      ClusterName: !Ref McpCluster
+      NodegroupName: mcp-ng
+      NodeRole: !GetAtt EksNodeRole.Arn
+
+      Subnets:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+
+      AmiType: AL2023_x86_64_STANDARD
+      InstanceTypes:
+        - !Ref NodeInstanceType
+
+      ScalingConfig:
+        MinSize: 2
+        DesiredSize: 2
+        MaxSize: 3
+
+      UpdateConfig:
+        MaxUnavailable: 1
+
+      Labels:
+        workload: mcp
+
+  # # ============================================================
+  # # AUTH EKS Cluster
+  # # ============================================================
+
+  # AuthCluster:
+  #   Type: AWS::EKS::Cluster
+  #   Properties:
+  #     Name: auth-cluster
+  #     Version: !Ref KubernetesVersion
+
+  #     RoleArn: !GetAtt EksClusterRole.Arn
+
+  #     ResourcesVpcConfig:
+  #       SubnetIds:
+  #         - !Ref PrivateSubnetA
+  #         - !Ref PrivateSubnetB
+  #       SecurityGroupIds:
+  #         - !Ref EksClusterSecurityGroup
+
+  #     AccessConfig:
+  #       AuthenticationMode: API_AND_CONFIG_MAP
+  #       BootstrapClusterCreatorAdminPermissions: true
+
+  #     Tags:
+  #       - Key: Purpose
+  #         Value: AUTH
+
+  # # ============================================================
+  # # AUTH Node Group
+  # # ============================================================
+
+  # AuthNodeGroup:
+  #   Type: AWS::EKS::Nodegroup
+  #   DependsOn:
+  #     - AuthCluster
+  #   Properties:
+  #     ClusterName: !Ref AuthCluster
+  #     NodegroupName: auth-ng
+  #     NodeRole: !GetAtt EksNodeRole.Arn
+
+  #     Subnets:
+  #       - !Ref PrivateSubnetA
+  #       - !Ref PrivateSubnetB
+
+  #     AmiType: AL2023_x86_64_STANDARD
+  #     InstanceTypes:
+  #       - !Ref NodeInstanceType
+
+  #     ScalingConfig:
+  #       MinSize: 2
+  #       DesiredSize: 2
+  #       MaxSize: 3
+
+  #     UpdateConfig:
+  #       MaxUnavailable: 1
+
+  #     Labels:
+  #       workload: authorization
+
+  McpUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: mcp-user-pool
+
+  McpResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref McpUserPool
+      Identifier: mcp-api
+      Name: MCP API
+      Scopes:
+        - ScopeName: invoke
+          ScopeDescription: Invoke MCP API
+
+  McpUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref McpUserPool
+      ClientName: mcp-client
+      GenerateSecret: true
+
+      AllowedOAuthFlowsUserPoolClient: true
+
+      AllowedOAuthFlows:
+        - client_credentials
+
+      AllowedOAuthScopes:
+        - mcp-api/invoke
+
+  McpUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: mcp-local
+      UserPoolId: !Ref McpUserPool
+
+Outputs:
+
+  VpcId:
+    Value: !Ref VPC
+
+  McpClusterName:
+    Value: !Ref McpCluster
+
+  # AuthClusterName:
+  #   Value: !Ref AuthCluster
+
+  PrivateSubnetA:
+    Value: !Ref PrivateSubnetA
+
+  PrivateSubnetB:
+    Value: !Ref PrivateSubnetB
+  UserPoolId:
+    Value: !Ref McpUserPool
+
+  ClientId:
+    Value: !Ref McpUserPoolClient
+
+  ClientSecret:
+    Value: !GetAtt McpUserPoolClient.ClientSecret
+
+  ResourceServerIdentifier:
+    Value: mcp-api
+
+# GIFT_7PZXWNYAXSFPLQYS
