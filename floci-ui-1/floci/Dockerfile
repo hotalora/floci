@@ -1,37 +1,12 @@
-FROM floci/floci:latest-compat
+FROM amazon/aws-cli:2.31.18 AS awscli
+
+FROM floci/floci:1.7.0
 
 USER root
 
-ARG KUBECTL_VERSION=v1.31.14
-ARG ISTIO_VERSION=1.27.3
+COPY --from=awscli /usr/local/aws-cli /usr/local/aws-cli
+COPY --from=awscli /usr/local/bin /usr/local/bin
 
-RUN microdnf install -y \
-        tar \
-        gzip \
-    && microdnf clean all
+RUN /usr/local/bin/aws --version
 
-# kubectl
-RUN curl -fsSL \
-        "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
-        -o /usr/local/bin/kubectl \
-    && chmod +x /usr/local/bin/kubectl \
-    && kubectl version --client
-
-# istioctl
-RUN curl -fsSL \
-        "https://istio.io/downloadIstio" \
-        | ISTIO_VERSION=${ISTIO_VERSION} sh - \
-    && mv "istio-${ISTIO_VERSION}/bin/istioctl" /usr/local/bin/istioctl \
-    && chmod +x /usr/local/bin/istioctl \
-    && rm -rf "istio-${ISTIO_VERSION}" \
-    && istioctl version --remote=false
-
-# Docker CLI
-RUN curl -fsSL \
-        "https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz" \
-        | tar -xz -C /tmp \
-    && mv /tmp/docker/docker /usr/local/bin/docker \
-    && rm -rf /tmp/docker \
-    && docker --version
-
-USER 0:0
+USER 0

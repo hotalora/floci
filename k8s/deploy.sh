@@ -39,14 +39,14 @@ kubectl --kubeconfig "$MCP_KUBECONFIG" \
 kubectl --kubeconfig "$MCP_KUBECONFIG" \
     apply -f templates/mcp/hpa.yaml
 
-kubectl --kubeconfig "$MCP_KUBECONFIG" \
-    delete -f templates/mcp/authorization.yaml
+# kubectl --kubeconfig "$MCP_KUBECONFIG" \
+#     apply -f templates/mcp/authorization.yaml
 
-kubectl --kubeconfig "$MCP_KUBECONFIG" \
-    apply -f templates/mcp/authentication.yaml
+# kubectl --kubeconfig "$MCP_KUBECONFIG" \
+#     apply -f templates/mcp/authentication.yaml
 
-kubectl --kubeconfig "$MCP_KUBECONFIG" \
-    apply -f templates/mcp/authorization-cognito.yaml
+# kubectl --kubeconfig "$MCP_KUBECONFIG" \
+#     apply -f templates/mcp/authorization-cognito.yaml
 
 
 kubectl --kubeconfig "$MCP_KUBECONFIG" \

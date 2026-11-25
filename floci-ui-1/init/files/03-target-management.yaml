@@ -1,0 +1,372 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >
+  Target Management API for AgentCore Gateway PoC.
+
+Parameters:
+
+  pEnvironment:
+    Type: String
+    Default: dev
+
+  pApplicationCode:
+    Type: String
+
+  pProjectName:
+    Type: String
+
+  pCognitoStackName:
+    Type: String
+    Default: agentcore-poc-cognito
+    Description: CloudFormation stack that exports Cognito configuration
+
+  pAgentCoreStackName:
+    Type: String
+    Default: agentcore-poc-core
+    Description: CloudFormation stack that exports agentcore configuration
+
+  pLambdaS3Bucket:
+    Type: String
+    Default: nu1437001-arch-deploy-pdn-bucket
+
+  pLambdaS3Key:
+    Type: String
+    Default: lambdas/node.zip
+  pGatewayId:
+    Type: String
+
+Resources:
+
+  # ===========================================================================
+  # Target Management Lambda IAM Role
+  # ===========================================================================
+
+  TargetMgmLambdaRole:
+    Type: AWS::IAM::Role
+
+    Properties:
+      RoleName: !Sub
+        - "${ApplicationCode}-${ProjectName}-target-mgm-role-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        # ---------------------------------------------------------------------
+        # Lambda logs
+        # ---------------------------------------------------------------------
+        - PolicyName: LambdaLogs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+
+
+        # ---------------------------------------------------------------------
+        # DynamoDB
+        # ---------------------------------------------------------------------
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource:
+                  - !Sub
+                    - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationCode}-${ProjectName}-metadata-tbl-${Environment}"
+                    - ApplicationCode: !Ref pApplicationCode
+                      ProjectName: !Ref pProjectName
+                      Environment: !Ref pEnvironment
+
+                  - !Sub
+                    - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationCode}-${ProjectName}-metadata-tbl-${Environment}/index/*"
+                    - ApplicationCode: !Ref pApplicationCode
+                      ProjectName: !Ref pProjectName
+                      Environment: !Ref pEnvironment
+
+                  - !Sub
+                    - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationCode}-${ProjectName}-permissions-tbl-gw-${Environment}"
+                    - ApplicationCode: !Ref pApplicationCode
+                      ProjectName: !Ref pProjectName
+                      Environment: !Ref pEnvironment
+
+                  - !Sub
+                    - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationCode}-${ProjectName}-permissions-tbl-gw-${Environment}/index/*"
+                    - ApplicationCode: !Ref pApplicationCode
+                      ProjectName: !Ref pProjectName
+                      Environment: !Ref pEnvironment
+
+
+        # ---------------------------------------------------------------------
+        # AgentCore Gateway / Target operations
+        # --------------------------------------------------------------------
+        - PolicyName: AgentCoreGatewayManagement
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock-agentcore:CreateGatewayTarget
+                  - bedrock-agentcore:GetGatewayTarget
+                  - bedrock-agentcore:ListGatewayTargets
+                  - bedrock-agentcore:UpdateGatewayTarget
+                  - bedrock-agentcore:DeleteGatewayTarget
+                  - bedrock-agentcore:SynchronizeGatewayTargets
+                Resource: "*"
+
+
+        # ---------------------------------------------------------------------
+        # SSM - Gateway ID
+        # ---------------------------------------------------------------------
+        - PolicyName: ReadGatewayIdentifier
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub
+                    - "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ApplicationCode}/${ProjectName}/${Environment}/gateway/id"
+                    - ApplicationCode: !Ref pApplicationCode
+                      ProjectName: !Ref pProjectName
+                      Environment: !Ref pEnvironment
+
+
+  # ===========================================================================
+  # Target Management Lambda
+  # ===========================================================================
+
+  TargetMgmLambda:
+    Type: AWS::Lambda::Function
+
+    Properties:
+      FunctionName: !Sub
+        - "${ApplicationCode}-${ProjectName}-target-mgm-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+      Description: >
+        Lambda responsible for managing AgentCore Gateway targets,
+        target metadata and permissions.
+      Runtime: nodejs22.x
+      Handler: handler.handler
+      Role: !GetAtt TargetMgmLambdaRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref pLambdaS3Bucket
+        S3Key: !Ref pLambdaS3Key
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref pEnvironment
+          LOG_LEVEL: INFO
+          PERMISSIONS_TABLE_NAME: !Sub
+            - "${ApplicationCode}-${ProjectName}-permissions-tbl-gw-${Environment}"
+            - ApplicationCode: !Ref pApplicationCode
+              ProjectName: !Ref pProjectName
+              Environment: !Ref pEnvironment
+          METADATA_TABLE_NAME: !Sub
+            - "${ApplicationCode}-${ProjectName}-metadata-tbl-${Environment}"
+            - ApplicationCode: !Ref pApplicationCode
+              ProjectName: !Ref pProjectName
+              Environment: !Ref pEnvironment
+          BEDROCK_GATEWAY_IDENTIFIER: !Ref pGatewayId
+
+
+  # ===========================================================================
+  # HTTP API
+  # ===========================================================================
+
+  TargetMgmApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub
+        - "${ApplicationCode}-${ProjectName}-target-mgm-api-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+      Description: >
+        HTTP API for AgentCore Target Management.
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        MaxAge: 300
+
+
+  # ===========================================================================
+  # Lambda integration
+  # ===========================================================================
+
+  TargetMgmApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref TargetMgmApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt TargetMgmLambda.Arn
+      PayloadFormatVersion: "2.0"
+
+
+  # ===========================================================================
+  # Cognito JWT Authorizer
+  # ===========================================================================
+
+  TargetMgmApiCognitoAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref TargetMgmApi
+      AuthorizerType: JWT
+      Name: !Sub
+        - "${ApplicationCode}-${ProjectName}-cognito-authorizer-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+      IdentitySource:
+        - $request.header.Authorization
+      JwtConfiguration:
+        Audience:
+          - Fn::ImportValue:
+              Fn::Sub: '${pCognitoStackName}-CognitoM2MClientId'
+        Issuer:
+          Fn::ImportValue:
+            Fn::Sub: '${pCognitoStackName}-CognitoIssuer'
+
+
+  # ===========================================================================
+  # Routes
+  # ===========================================================================
+
+  TargetMgmApiRootRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref TargetMgmApi
+      RouteKey: "ANY /"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref TargetMgmApiCognitoAuthorizer
+      Target: !Sub
+        - "integrations/${IntegrationId}"
+        - IntegrationId: !Ref TargetMgmApiIntegration
+
+
+  TargetMgmApiProxyRoute:
+    Type: AWS::ApiGatewayV2::Route
+
+    Properties:
+
+      ApiId: !Ref TargetMgmApi
+
+      RouteKey: "ANY /{proxy+}"
+
+      AuthorizationType: JWT
+
+      AuthorizerId: !Ref TargetMgmApiCognitoAuthorizer
+
+      Target: !Sub
+        - "integrations/${IntegrationId}"
+        - IntegrationId: !Ref TargetMgmApiIntegration
+
+
+  # ---------------------------------------------------------------------------
+  # CORS
+  # ---------------------------------------------------------------------------
+
+  TargetMgmApiRootCorsOptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+
+    Properties:
+
+      ApiId: !Ref TargetMgmApi
+
+      RouteKey: "OPTIONS /"
+
+      AuthorizationType: NONE
+
+      Target: !Sub
+        - "integrations/${IntegrationId}"
+        - IntegrationId: !Ref TargetMgmApiIntegration
+
+
+  TargetMgmApiCorsOptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref TargetMgmApi
+      RouteKey: "OPTIONS /{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub
+        - "integrations/${IntegrationId}"
+        - IntegrationId: !Ref TargetMgmApiIntegration
+
+
+  # ===========================================================================
+  # Default stage
+  # ===========================================================================
+
+  TargetMgmApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref TargetMgmApi
+      StageName: "$default"
+      AutoDeploy: true
+
+
+  # ===========================================================================
+  # Lambda permission
+  # ===========================================================================
+
+  TargetMgmApiLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt TargetMgmLambda.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub
+        - "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+        - ApiId: !Ref TargetMgmApi
+        
+
+Outputs:
+
+  TargetMgmApiUrl:
+    Description: Target Management API URL
+    Value: !GetAtt TargetMgmApi.ApiEndpoint
+
+
+  CognitoUserPoolId:
+    Description: Cognito User Pool used by the JWT authorizer
+    Value:     
+      - Fn::ImportValue:
+            Fn::Sub: '${pCognitoStackName}-CognitoUserPoolId'
+
+
+  CognitoM2MClientId:
+    Description: Cognito M2M client
+    Value: !Ref pCognitoM2MClientId

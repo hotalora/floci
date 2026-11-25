@@ -42,7 +42,10 @@ services:
       - floci_default
 
   floci:
-    image: floci/floci:latest-compat
+    # image: floci/floci@sha256:15ba10dace4a29d94f0e36c03dc3c2ec5bfc4364a1cf9c67f9def4e530ae2c2c
+    build:
+      context: .
+      dockerfile: ./floci/Dockerfile 
     user: "0:0"
     ports:
       - "4566:4566"
@@ -51,14 +54,21 @@ services:
       - ./data:/app/data
       - ./init/ready.d:/etc/floci/init/ready.d:ro
       - ./init/files:/etc/floci/init/files:ro
-      - /var/run/docker.sock.raw:/var/run/docker.sock
+      - /var/run/docker.sock:/var/run/docker.sock
 
     environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
       FLOCI_STORAGE_MODE: persistent
       FLOCI_DOCKER_DOCKER_HOST: unix:///var/run/docker.sock
       FLOCI_SERVICES_EKS_DOCKER_NETWORK: floci_default
       FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "180"
-      
+      FLOCI_BASE_URL: http://localhost:4566
+      FLOCI_DNS_SPOOF_AWS_ENDPOINTS: "true"
+      FLOCI_SERVICES_BEDROCK_AGENT_CORE_CONTROL_ENABLED: "true"
+      FLOCI_SERVICES_BEDROCK_AGENT_CORE_ENABLED: "true"
+
     networks:
       - floci_default
 

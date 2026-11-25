@@ -1,0 +1,295 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >
+  AgentCore Gateway and persistence resources for the local AgentCore PoC.
+
+Parameters:
+
+  pEnvironment:
+    Type: String
+    Default: dev
+
+  pApplicationCode:
+    Type: String
+
+  pProjectName:
+    Type: String
+
+  pCognitoStackName:
+    Type: String
+    Default: agentcore-poc-cognito
+    Description: CloudFormation stack that exports Cognito configuration
+
+  pCreateTable:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+
+
+Conditions:
+
+  ShouldCreateTable: !Equals
+    - !Ref pCreateTable
+    - "true"
+
+
+Resources:
+
+  # ===========================================================================
+  # Permissions table
+  # ===========================================================================
+
+  PermissionsTable:
+    Type: AWS::DynamoDB::Table
+
+    Condition: ShouldCreateTable
+
+    Properties:
+
+      TableName: !Sub
+        - "${ApplicationCode}-${ProjectName}-permissions-tbl-gw-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+
+      BillingMode: PAY_PER_REQUEST
+
+      TableClass: STANDARD
+
+      AttributeDefinitions:
+
+        - AttributeName: client_id
+          AttributeType: S
+
+        - AttributeName: tool_name
+          AttributeType: S
+
+        - AttributeName: target_name
+          AttributeType: S
+
+      KeySchema:
+
+        - AttributeName: client_id
+          KeyType: HASH
+
+        - AttributeName: tool_name
+          KeyType: RANGE
+
+      GlobalSecondaryIndexes:
+
+        - IndexName: target_name-index
+
+          KeySchema:
+
+            - AttributeName: target_name
+              KeyType: HASH
+
+          Projection:
+            ProjectionType: ALL
+
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+      SSESpecification:
+        SSEEnabled: true
+
+      Tags:
+
+        - Key: bancolombia:project-name
+          Value: !Ref pProjectName
+
+
+  # ===========================================================================
+  # Target metadata table
+  # ===========================================================================
+
+  MetadataTable:
+    Type: AWS::DynamoDB::Table
+
+    Properties:
+
+      TableName: !Sub
+        - "${ApplicationCode}-${ProjectName}-metadata-tbl-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+
+      BillingMode: PAY_PER_REQUEST
+
+      TableClass: STANDARD
+
+      AttributeDefinitions:
+
+        - AttributeName: target_id
+          AttributeType: S
+
+      KeySchema:
+
+        - AttributeName: target_id
+          KeyType: HASH
+
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+      SSESpecification:
+        SSEEnabled: true
+
+      Tags:
+
+        - Key: bancolombia:project-name
+          Value: !Ref pProjectName
+
+
+  # ===========================================================================
+  # AgentCore Gateway IAM role
+  # ===========================================================================
+
+  GatewayRole:
+    Type: AWS::IAM::Role
+
+    Properties:
+
+      RoleName: !Sub
+        - "${ApplicationCode}-${ProjectName}-gateway-role-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+
+      AssumeRolePolicyDocument:
+
+        Version: "2012-10-17"
+
+        Statement:
+
+          - Effect: Allow
+
+            Principal:
+              Service:
+                - bedrock-agentcore.amazonaws.com
+
+            Action:
+              - sts:AssumeRole
+
+            Condition:
+
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+      Policies:
+
+        # ---------------------------------------------------------------------
+        # Required only for the interceptor configuration when/if used.
+        # Kept here so the role remains compatible with the original design.
+        # ---------------------------------------------------------------------
+
+        - PolicyName: AgentCoreGatewayBasicPermissions
+
+          PolicyDocument:
+
+            Version: "2012-10-17"
+
+            Statement:
+
+              - Effect: Allow
+
+                Action:
+
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+
+                Resource: "*"
+
+
+  # ===========================================================================
+  # AgentCore Gateway
+  # ===========================================================================
+
+  AgentCoreGateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !Sub
+        - "${ApplicationCode}-${ProjectName}-core-gw-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+      Description: >
+        AgentCore MCP Gateway used by the target management PoC.
+      ProtocolType: MCP
+      AuthorizerType: CUSTOM_JWT
+      ExceptionLevel: DEBUG
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          AllowedAudience:
+            - Fn::ImportValue:
+                Fn::Sub: '${pCognitoStackName}-CognitoM2MClientId'
+
+          DiscoveryUrl:
+            Fn::ImportValue:
+              Fn::Sub: '${pCognitoStackName}-CognitoDiscoveryUrl'
+      RoleArn: !GetAtt GatewayRole.Arn
+
+
+  # ===========================================================================
+  # Gateway identifier in SSM
+  #
+  # TargetMgmLambda reads this value.
+  # ===========================================================================
+
+  GatewayIdParameter:
+    Type: AWS::SSM::Parameter
+
+    Properties:
+
+      Name: !Sub
+        - "/${ApplicationCode}/${ProjectName}/${Environment}/gateway/id"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+
+      Type: String
+
+      Value: !Ref AgentCoreGateway
+
+      Description: AgentCore Gateway identifier
+
+
+Outputs:
+
+  GatewayArn:
+    Description: AgentCore Gateway ARN
+    Value: !GetAtt AgentCoreGateway.GatewayArn
+
+
+  GatewayIdentifier:
+    Description: AgentCore Gateway identifier
+    Value: !Ref AgentCoreGateway
+    Export:
+      Name: !Sub '${AWS::StackName}-GatewayIdentifier'
+
+
+  GatewayUrl:
+    Description: AgentCore Gateway URL
+    Value: !GetAtt AgentCoreGateway.GatewayUrl
+
+
+  PermissionsTableName:
+    Description: Permissions DynamoDB table
+    Condition: ShouldCreateTable
+    Value: !Ref PermissionsTable
+
+
+  MetadataTableName:
+    Description: Metadata DynamoDB table
+    Value: !Ref MetadataTable
+
+
+  GatewayIdParameterName:
+    Description: SSM parameter containing the Gateway identifier
+    Value: !Sub
+      - "/${ApplicationCode}/${ProjectName}/${Environment}/gateway/id"
+      - ApplicationCode: !Ref pApplicationCode
+        ProjectName: !Ref pProjectName
+        Environment: !Ref pEnvironment

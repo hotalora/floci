@@ -1,10 +1,18 @@
 #!/bin/sh
 set -e
+
+
+aws() {
+aws.exe "$@"
+}
+
 ISTIOCTL="$(pwd)/istio-1.27.3/bin/istioctl.exe"
 MCP_KUBECONFIG="$(pwd)/mcp-kubeconfig"
 AUTH_KUBECONFIG="$(pwd)/auth-kubeconfig"
 
 echo "kubeconfig for connect"
+
+echo "$MCP_KUBECONFIG"
 
 aws --endpoint-url http://localhost:4566 \
     --region us-east-1 \

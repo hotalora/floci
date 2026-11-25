@@ -1,0 +1,203 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >
+  Cognito resources for the AgentCore Gateway and Target Management PoC.
+
+Parameters:
+
+  pEnvironment:
+    Type: String
+    Default: dev
+
+  pApplicationCode:
+    Type: String
+
+  pProjectName:
+    Type: String
+
+  pCognitoDomainPrefix:
+    Type: String
+    Description: >
+      Unique Cognito Hosted UI domain prefix.
+  pLambdaS3Bucket:
+    Type: String
+    Default: nu1437001-arch-deploy-pdn-bucket
+
+
+Resources:
+
+  # ---------------------------------------------------------------------------
+  # Cognito User Pool
+  # ---------------------------------------------------------------------------
+
+  CognitoUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub
+        - "${ApplicationCode}-${ProjectName}-user-pool-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+
+      UsernameAttributes:
+        - email
+
+      AutoVerifiedAttributes:
+        - email
+
+      MfaConfiguration: "OFF"
+
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+
+      UserPoolTags:
+        bancolombia:project-name: !Ref pProjectName
+
+
+  # ---------------------------------------------------------------------------
+  # Cognito Hosted Domain
+  # ---------------------------------------------------------------------------
+
+  CognitoUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Ref pCognitoDomainPrefix
+      UserPoolId: !Ref CognitoUserPool
+
+
+  # ---------------------------------------------------------------------------
+  # Resource Server
+  # ---------------------------------------------------------------------------
+
+  CognitoUserPoolResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+
+      UserPoolId: !Ref CognitoUserPool
+
+      Identifier: !Sub
+        - "${ApplicationCode}-${ProjectName}-target-mgm-api"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+
+      Name: !Sub
+        - "${ApplicationCode}-${ProjectName}-target-mgm-api"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+
+      Scopes:
+        - ScopeName: invoke
+          ScopeDescription: Allows invoking the Target Management API
+
+
+  # ---------------------------------------------------------------------------
+  # Machine-to-Machine App Client
+  # ---------------------------------------------------------------------------
+
+  CognitoUserPoolM2MClient:
+    Type: AWS::Cognito::UserPoolClient
+
+    DependsOn:
+      - CognitoUserPoolResourceServer
+
+    Properties:
+
+      ClientName: !Sub
+        - "${ApplicationCode}-${ProjectName}-m2m-client-${Environment}"
+        - ApplicationCode: !Ref pApplicationCode
+          ProjectName: !Ref pProjectName
+          Environment: !Ref pEnvironment
+
+      UserPoolId: !Ref CognitoUserPool
+
+      GenerateSecret: true
+
+      PreventUserExistenceErrors: ENABLED
+
+      AccessTokenValidity: 1
+
+      TokenValidityUnits:
+        AccessToken: hours
+
+      AllowedOAuthFlowsUserPoolClient: true
+
+      AllowedOAuthFlows:
+        - client_credentials
+
+      AllowedOAuthScopes:
+        - !Sub
+          - "${ApplicationCode}-${ProjectName}-target-mgm-api/invoke"
+          - ApplicationCode: !Ref pApplicationCode
+            ProjectName: !Ref pProjectName
+
+  LambdaCodeBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref pLambdaS3Bucket
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+Outputs:
+
+  CognitoUserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref CognitoUserPool
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoUserPoolId'
+
+  CognitoUserPoolArn:
+    Description: Cognito User Pool ARN
+    Value: !GetAtt CognitoUserPool.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoUserPoolArn'
+
+  CognitoM2MClientId:
+    Description: Cognito M2M App Client ID
+    Value: !Ref CognitoUserPoolM2MClient
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoM2MClientId'
+
+  CognitoIssuer:
+    Description: Cognito User Pool issuer URL
+    Value: !Sub 'http://localhost:4566/${CognitoUserPool}'
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoIssuer'
+
+  CognitoDiscoveryUrl:
+    Description: Cognito OIDC discovery URL
+    Value: !Sub
+      - 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPoolId}/.well-known/openid-configuration'
+      - UserPoolId: !Ref CognitoUserPool
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoDiscoveryUrl'
+
+  CognitoM2MScope:
+    Description: Scope to request using client_credentials
+    Value: !Sub '${pApplicationCode}-${pProjectName}-target-mgm-api/invoke'
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoM2MScope'
+
+  CognitoTokenEndpoint:
+    Description: OAuth2 token endpoint
+    Value: !Sub
+      - 'https://${DomainPrefix}.auth.${AWS::Region}.amazoncognito.com/oauth2/token'
+      - DomainPrefix: !Ref pCognitoDomainPrefix
+    Export:
+      Name: !Sub '${AWS::StackName}-CognitoTokenEndpoint'
+      
+      
+      
+  

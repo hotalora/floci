@@ -3,9 +3,9 @@ set -e
 
 export AWS_ENDPOINT=http://localhost:4566
 
-aws ecr create-repository \
-  --repository-name mcp-server \
-  --endpoint-url "$AWS_ENDPOINT"
+# aws.exe ecr create-repository \
+#   --repository-name mcp-server \
+#   --endpoint-url "$AWS_ENDPOINT"
 
 # aws ecr create-repository \
 #   --repository-name authorization-service \
@@ -13,7 +13,7 @@ aws ecr create-repository \
 
 
 # describir repos
-aws ecr describe-repositories \
+aws.exe ecr describe-repositories \
   --repository-name mcp-server \
   --endpoint-url "$AWS_ENDPOINT" \
   --query 'repositories[0].repositoryUri' \
@@ -22,7 +22,7 @@ aws ecr describe-repositories \
 echo "autenticando"
 
 # autenticar
-aws ecr get-login-password \
+aws.exe ecr get-login-password \
   --endpoint-url "$AWS_ENDPOINT" \
 | docker login \
     --username AWS \
